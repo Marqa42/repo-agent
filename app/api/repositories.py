@@ -9,11 +9,13 @@ from fastapi.concurrency import run_in_threadpool
 from app.agent.orchestrator import AgentLimitExceeded, analyze_with_agent
 from app.core.config import Settings
 from app.core.scan_limits import ScanLimitExceeded, ScanTimedOut
+from app.documentation.service import generate_documentation
 from app.llm.errors import LLMError, LLMErrorKind
 from app.llm.openai_provider import OpenAIProvider
 from app.llm.provider import AgentLLMProvider
 from app.schemas.analysis import RepositoryAnalysisResult
 from app.schemas.architecture import RepositoryArchitectureResult
+from app.schemas.documentation import RepositoryDocumentationResult
 from app.schemas.repository import RepositoryRequest, RepositoryScanResult
 from app.services.architecture import analyze_architecture
 from app.services.repository_analysis import analyze_repository
@@ -121,6 +123,17 @@ def create_repositories_router(settings: Settings) -> APIRouter:
     ) -> RepositoryArchitectureResult:
         with repository_errors():
             work = asyncio.create_task(analyze_architecture(request, settings))
+            return await until_disconnect(http_request, work)
+
+    @router.post("/documentation")
+    async def documentation(
+        request: RepositoryRequest, http_request: Request
+    ) -> RepositoryDocumentationResult:
+        with repository_errors():
+            provider = get_llm_provider(settings)
+            work = asyncio.create_task(
+                generate_documentation(request, provider, settings)
+            )
             return await until_disconnect(http_request, work)
 
     return router

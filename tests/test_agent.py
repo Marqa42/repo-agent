@@ -426,25 +426,64 @@ def test_context_budget_charges_replayed_history_before_next_request(
 ) -> None:
     from app.agent.orchestrator import json_size
 
-    def measured_turn(request: AgentRequest) -> AgentTurn:
-        assert (
-            json_size(
-                {
-                    "instructions": request.instructions,
-                    "input": request.input,
-                    "tools": request.tools,
-                }
-            )
-            < 5000
+    def payload_size(request: AgentRequest) -> int:
+        return json_size(
+            {
+                "instructions": request.instructions,
+                "input": request.input,
+                "tools": request.tools,
+            }
         )
-        return AgentTurn(calls=[read()])
 
-    provider = MockAgent(measured_turn)
+    baseline = MockAgent(AgentTurn(calls=[read()]), AgentTurn(analysis=analysis()))
+    asyncio.run(analyze_with_agent(REQUEST, baseline, Settings()))
+    one_byte_short = sum(payload_size(request) for request in baseline.requests) - 1
+
+    provider = MockAgent(AgentTurn(calls=[read()]))
     with pytest.raises(AgentLimitExceeded, match="context byte limit"):
         asyncio.run(
             analyze_with_agent(
-                REQUEST, provider, Settings(agent_max_context_bytes=5000)
+                REQUEST, provider, Settings(agent_max_context_bytes=one_byte_short)
             )
         )
     assert len(provider.requests) == 1
-    assert not checkout[0].parent.exists()
+    assert not checkout[-1].parent.exists()
+
+
+@pytest.mark.parametrize("read_source", [False, True])
+def test_python_tools_require_read_source_for_agent_citations(
+    checkout: list[Path], read_source: bool
+) -> None:
+    def finish(request: AgentRequest) -> AgentTurn:
+        symbol = outputs(request)["symbols"]["data"]["files"][0]["symbols"][0]
+        assert symbol["name"] == "greet"
+        assert outputs(request)["imports"]["status"] == "ok"
+        assert (
+            outputs(request)["structure"]["data"]["files"][0]["summary"]["functions"]
+            == 1
+        )
+        if read_source and "read" not in outputs(request):
+            return AgentTurn(calls=[read()])
+        return AgentTurn(analysis=analysis())
+
+    provider = MockAgent(
+        AgentTurn(
+            calls=[
+                call(tool, call_id, path="src/main.py", offset=0, limit=1)
+                for tool, call_id in [
+                    ("get_code_symbols", "symbols"),
+                    ("get_module_imports", "imports"),
+                    ("get_code_structure", "structure"),
+                ]
+            ]
+        ),
+        finish,
+        finish,
+    )
+    if read_source:
+        result = asyncio.run(analyze_with_agent(REQUEST, provider, Settings()))
+        assert result.analysis.evidence[0].path == "src/main.py"
+    else:
+        with pytest.raises(LLMError) as caught:
+            asyncio.run(analyze_with_agent(REQUEST, provider, Settings()))
+        assert caught.value.kind is LLMErrorKind.INVALID_RESPONSE

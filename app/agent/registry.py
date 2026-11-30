@@ -4,6 +4,7 @@ import re
 import stat
 from collections.abc import Callable
 from contextlib import ExitStack
+from functools import partial
 from pathlib import Path
 
 from pydantic import JsonValue, ValidationError
@@ -13,6 +14,7 @@ from app.agent.schemas import (
     LineRange,
     PageArguments,
     PathArguments,
+    PythonAnalysisArguments,
     ReadArguments,
     SearchArguments,
     ToolArguments,
@@ -22,6 +24,7 @@ from app.agent.schemas import (
 )
 from app.core.scan_limits import remaining_time
 from app.schemas.repository import RepositoryScanResult
+from app.services.python_analysis import PythonAnalysisService, SourceUnavailable, View
 
 MAX_FILE_BYTES = 65536
 MAX_LINES = 80
@@ -92,6 +95,9 @@ class ToolRegistry:
         self.source_paths = [
             path for path, file in self.files.items() if file.language is not None
         ]
+        self.python = PythonAnalysisService(
+            self.files, self.read_python_source, deadline
+        )
         self.definitions: list[dict[str, JsonValue]] = []
         self.handlers: dict[str, Callable[[str], Callable[[], ToolResult]]] = {}
         self.add(
@@ -126,6 +132,49 @@ class ToolRegistry:
             "Get size and detected language for an allowed relative path.",
             PathArguments,
             self.file_info,
+        )
+
+        self.add(
+            "get_code_symbols",
+            "List Python classes, functions and methods from static syntax. "
+            "With path null, offset and limit page through files (two symbols each). "
+            "With a path, they page through that file's symbols.",
+            PythonAnalysisArguments,
+            partial(self.python_page, "symbols"),
+        )
+        self.add(
+            "get_module_imports",
+            "List Python import declarations and uniquely resolved local targets. "
+            "With path null, offset and limit page through files (two imports each). "
+            "With a path, they page through that file's import records.",
+            PythonAnalysisArguments,
+            partial(self.python_page, "imports"),
+        )
+        self.add(
+            "get_code_structure",
+            "Count Python definitions and imports per file. With path null, "
+            "offset and limit page through files; with a path, summarize one file.",
+            PythonAnalysisArguments,
+            partial(self.python_page, "structure"),
+        )
+
+    def read_python_source(self, path: str) -> str:
+        try:
+            return "\n".join(self.read_lines(path))
+        except ToolInputError as error:
+            raise SourceUnavailable(str(error)) from None
+
+    def python_page(self, view: View, args: PythonAnalysisArguments) -> ToolResult:
+        try:
+            result = self.python.page(view, args.path, args.offset, args.limit)
+        except SourceUnavailable as error:
+            return tool_error(str(error))
+        # AST normalizes identifiers. Apply the content filter again after extraction.
+        if SECRET.search(result.model_dump_json()):
+            return tool_error("Python metadata withheld because it may contain secrets")
+        # Static positions alone do not prove that a source range was read by the model.
+        return ToolResult(
+            status="ok", data=result.model_dump(mode="json", exclude_none=True)
         )
 
     def add[A: ToolArguments](

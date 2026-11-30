@@ -48,7 +48,7 @@ class CodeImport(BaseModel):
 
 
 class PythonAnalysisIssue(BaseModel):
-    code: Literal["syntax", "encoding", "limit", "unreadable"]
+    code: Literal["syntax", "encoding", "limit", "unreadable", "filtered"]
     message: str
     line: int | None = None
 
@@ -62,7 +62,7 @@ class PythonFileAnalysis(BaseModel):
 
     def note(
         self,
-        code: Literal["syntax", "encoding", "limit", "unreadable"],
+        code: Literal["syntax", "encoding", "limit", "unreadable", "filtered"],
         message: str,
         line: int | None = None,
     ) -> None:

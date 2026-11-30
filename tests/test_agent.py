@@ -7,7 +7,6 @@ from threading import Event
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from app.agent import orchestrator
 from app.agent.orchestrator import AgentLimitExceeded, analyze_with_agent
 from app.agent.schemas import AgentRequest, AgentTurn, ToolCall
 from app.api import repositories
@@ -17,6 +16,7 @@ from app.llm.errors import LLMError, LLMErrorKind
 from app.main import create_app
 from app.schemas.analysis import AnalysisEvidence, AnalysisHypothesis, ProjectAnalysis
 from app.schemas.repository import RepositoryRequest
+from app.services import repository_checkout
 from app.tools.git_repository import RepositoryUnavailable, check_clone_time
 
 REQUEST = RepositoryRequest(url="https://github.com/example/project")
@@ -86,7 +86,7 @@ def checkout(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[Path]]:
         (root / "src/link.py").symlink_to("main.py")
         return "a" * 40
 
-    monkeypatch.setattr(orchestrator, "prepare_repository", prepare)
+    monkeypatch.setattr(repository_checkout, "prepare_repository", prepare)
     yield roots
     assert all(not root.parent.exists() for root in roots)
 
@@ -291,7 +291,7 @@ def test_clone_failure_cleans_partial_checkout(monkeypatch: pytest.MonkeyPatch) 
         roots.append(root)
         raise RepositoryUnavailable("Clone failed")
 
-    monkeypatch.setattr(orchestrator, "prepare_repository", fail)
+    monkeypatch.setattr(repository_checkout, "prepare_repository", fail)
     with pytest.raises(RepositoryUnavailable):
         asyncio.run(analyze_with_agent(REQUEST, MockAgent(), Settings()))
     assert not roots[0].parent.exists()
@@ -316,7 +316,7 @@ def test_cancellation_during_preparation_waits_for_worker(
             check_clone_time(deadline, cancel)
             pytest.fail("Cancelled preparation must stop")
 
-        monkeypatch.setattr(orchestrator, "prepare_repository", prepare)
+        monkeypatch.setattr(repository_checkout, "prepare_repository", prepare)
         work = asyncio.create_task(analyze_with_agent(REQUEST, MockAgent(), Settings()))
         await asyncio.wait_for(entered.wait(), timeout=2)
         work.cancel()
@@ -487,3 +487,26 @@ def test_python_tools_require_read_source_for_agent_citations(
         with pytest.raises(LLMError) as caught:
             asyncio.run(analyze_with_agent(REQUEST, provider, Settings()))
         assert caught.value.kind is LLMErrorKind.INVALID_RESPONSE
+
+
+def test_architecture_tool_produces_no_citable_ranges(checkout: list[Path]) -> None:
+    def inspect_graph(request: AgentRequest) -> AgentTurn:
+        report = outputs(request)["graph"]
+        assert report["status"] == "ok"
+        assert report["sources"] == []
+        assert [node["path"] for node in report["data"]["nodes"]] == [
+            "src/main.py",
+            "src/secret.py",
+        ]
+        return AgentTurn(analysis=analysis())
+
+    provider = MockAgent(
+        AgentTurn(
+            calls=[call("get_architecture_graph", "graph", max_nodes=8, max_edges=8)]
+        ),
+        inspect_graph,
+    )
+    with pytest.raises(LLMError) as caught:
+        asyncio.run(analyze_with_agent(REQUEST, provider, Settings()))
+    assert caught.value.kind is LLMErrorKind.INVALID_RESPONSE
+    assert not checkout[0].parent.exists()

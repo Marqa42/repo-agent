@@ -13,7 +13,9 @@ from app.llm.errors import LLMError, LLMErrorKind
 from app.llm.openai_provider import OpenAIProvider
 from app.llm.provider import AgentLLMProvider
 from app.schemas.analysis import RepositoryAnalysisResult
+from app.schemas.architecture import RepositoryArchitectureResult
 from app.schemas.repository import RepositoryRequest, RepositoryScanResult
+from app.services.architecture import analyze_architecture
 from app.services.repository_analysis import analyze_repository
 from app.services.repository_scan import scan_repository
 from app.tools.git_repository import RepositoryUnavailable
@@ -73,6 +75,23 @@ async def wait_for_disconnect(request: Request) -> None:
         pass
 
 
+async def until_disconnect[T](http_request: Request, work: asyncio.Task[T]) -> T:
+    disconnected = asyncio.create_task(wait_for_disconnect(http_request))
+    try:
+        done, _ = await asyncio.wait(
+            {work, disconnected}, return_when=asyncio.FIRST_COMPLETED
+        )
+        if work in done:
+            return work.result()
+        disconnected.result()
+        raise HTTPException(499, "Client disconnected")
+    finally:
+        if not work.done():
+            work.cancel()
+        disconnected.cancel()
+        await asyncio.gather(work, disconnected, return_exceptions=True)
+
+
 def create_repositories_router(settings: Settings) -> APIRouter:
     router = APIRouter(prefix="/api/v1/repositories", tags=["repositories"])
 
@@ -94,19 +113,14 @@ def create_repositories_router(settings: Settings) -> APIRouter:
         with repository_errors():
             provider = get_llm_provider(settings)
             work = asyncio.create_task(analyze_with_agent(request, provider, settings))
-            disconnected = asyncio.create_task(wait_for_disconnect(http_request))
-            try:
-                done, _ = await asyncio.wait(
-                    {work, disconnected}, return_when=asyncio.FIRST_COMPLETED
-                )
-                if work in done:
-                    return work.result()
-                disconnected.result()
-                raise HTTPException(499, "Client disconnected")
-            finally:
-                if not work.done():
-                    work.cancel()
-                disconnected.cancel()
-                await asyncio.gather(work, disconnected, return_exceptions=True)
+            return await until_disconnect(http_request, work)
+
+    @router.post("/architecture")
+    async def architecture(
+        request: RepositoryRequest, http_request: Request
+    ) -> RepositoryArchitectureResult:
+        with repository_errors():
+            work = asyncio.create_task(analyze_architecture(request, settings))
+            return await until_disconnect(http_request, work)
 
     return router

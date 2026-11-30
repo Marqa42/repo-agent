@@ -14,12 +14,9 @@ from app.analysis.python_ast import (
     analyze_python,
 )
 from app.core.scan_limits import remaining_time
+from app.tools.repository_reader import SourceUnavailable
 
 type View = Literal["symbols", "imports", "structure"]
-
-
-class SourceUnavailable(Exception):
-    pass
 
 
 class PythonFileSummary(BaseModel):
@@ -119,6 +116,11 @@ class PythonAnalysisService:
         self.deadline = deadline
         self.modules: LocalModules | None = None
 
+    def module_index(self) -> LocalModules:
+        if self.modules is None:
+            self.modules = LocalModules(self.paths, self.deadline)
+        return self.modules
+
     def analyze_file(self, path: str) -> PythonFileAnalysis:
         remaining_time(self.deadline)
         if path not in self.allowed:
@@ -136,11 +138,10 @@ class PythonAnalysisService:
             return result
 
         result = analyze_python(path, source, self.deadline)
-        if result.imports and self.modules is None:
-            self.modules = LocalModules(self.paths, self.deadline)
-        if self.modules is not None:
+        if result.imports:
+            modules = self.module_index()
             for item in result.imports:
-                item.local_path = self.modules.resolve(path, item)
+                item.local_path = modules.resolve(path, item)
         remaining_time(self.deadline)
         return result
 

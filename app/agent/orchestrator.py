@@ -1,17 +1,13 @@
 import asyncio
 import json
-from collections.abc import Callable
 from functools import partial
 from pathlib import Path
-from tempfile import TemporaryDirectory
-from threading import Event
 from time import monotonic
 
-from fastapi.concurrency import run_in_threadpool
 from pydantic import JsonValue, ValidationError
 
 from app.agent.prompts import GOAL, INSTRUCTIONS
-from app.agent.registry import SECRET, ToolRegistry
+from app.agent.registry import ToolRegistry
 from app.agent.schemas import AgentRequest, AgentTurn
 from app.agent.state import AgentState
 from app.core.config import Settings
@@ -20,8 +16,8 @@ from app.llm.errors import LLMError, LLMErrorKind
 from app.llm.provider import AgentLLMProvider
 from app.schemas.analysis import ProjectAnalysis, RepositoryAnalysisResult
 from app.schemas.repository import RepositoryRequest, RepositoryScanResult
-from app.services.repository_scan import scan_checkout
-from app.tools.git_repository import check_clone_time, prepare_repository
+from app.services.repository_checkout import repository_checkout, run_local
+from app.tools.repository_reader import SECRET
 
 
 class AgentLimitExceeded(Exception):
@@ -32,28 +28,6 @@ def json_size(value: JsonValue) -> int:
     return len(
         json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     )
-
-
-async def run_local[T](
-    function: Callable[[], T], on_cancel: Callable[[], None] | None = None
-) -> T:
-    # The directory must outlive its worker even if the awaiting task is cancelled.
-    worker = asyncio.create_task(run_in_threadpool(function))
-    cancellation = None
-    while not worker.done():
-        try:
-            await asyncio.shield(worker)
-        except asyncio.CancelledError as error:
-            cancellation = error
-            if on_cancel is not None:
-                on_cancel()
-        except Exception:
-            break
-    if cancellation is not None:
-        if not worker.cancelled():
-            worker.exception()
-        raise cancellation
-    return worker.result()
 
 
 def validate_analysis(
@@ -195,31 +169,11 @@ async def analyze_with_agent(
     request: RepositoryRequest, provider: AgentLLMProvider, settings: Settings
 ) -> RepositoryAnalysisResult:
     deadline = monotonic() + settings.agent_timeout_seconds
-    scan_deadline = min(deadline, monotonic() + settings.scan_timeout_seconds)
-    directory = TemporaryDirectory(prefix="repoagent-")
-    root = Path(directory.name) / "repository"
-    cancelled = Event()
-
-    def prepare() -> RepositoryScanResult:
-        commit = prepare_repository(
-            request.url, root, settings.scan_max_bytes, scan_deadline, cancel=cancelled
-        )
-        return scan_checkout(
-            request,
-            root,
-            commit,
-            settings.scan_max_files,
-            scan_deadline,
-            check_cancel=partial(check_clone_time, scan_deadline, cancelled),
-        )
-
     try:
         async with asyncio.timeout(remaining_time(deadline)):
-            scan = await run_local(prepare, cancelled.set)
-            analysis = await run_agent(root, scan, provider, settings, deadline)
+            async with repository_checkout(request, settings, deadline) as (root, scan):
+                analysis = await run_agent(root, scan, provider, settings, deadline)
     except TimeoutError:
         raise ScanTimedOut("Agent time limit reached") from None
-    finally:
-        await run_local(directory.cleanup)
 
     return RepositoryAnalysisResult(repository=scan.repository, analysis=analysis)

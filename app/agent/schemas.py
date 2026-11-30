@@ -75,3 +75,8 @@ class PythonAnalysisArguments(ToolArguments):
     path: str | None = Field(min_length=1, max_length=4096)
     offset: int = Field(ge=0)
     limit: int = Field(ge=1, le=8)
+
+
+class ArchitectureArguments(ToolArguments):
+    max_nodes: int = Field(ge=1, le=16)
+    max_edges: int = Field(ge=0, le=48)

@@ -1,0 +1,7 @@
+class Calculator:
+    def total(self, values):
+        return sum(values)
+
+
+def total(values):
+    return Calculator().total(values)

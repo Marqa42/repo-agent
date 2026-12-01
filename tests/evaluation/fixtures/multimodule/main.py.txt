@@ -1,0 +1,5 @@
+from calc import total
+
+
+def run():
+    return total([1, 2])

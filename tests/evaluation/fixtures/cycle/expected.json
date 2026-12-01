@@ -1,0 +1,5 @@
+{
+  "edges": [["left.py", "right.py"], ["right.py", "left.py"]],
+  "symbols": [["left.py", "left"], ["right.py", "Right"]],
+  "partial": false
+}

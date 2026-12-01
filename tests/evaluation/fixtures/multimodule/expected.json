@@ -1,0 +1,5 @@
+{
+  "edges": [["main.py", "calc.py"]],
+  "symbols": [["calc.py", "Calculator"], ["calc.py", "Calculator.total"], ["calc.py", "total"], ["main.py", "run"]],
+  "partial": false
+}

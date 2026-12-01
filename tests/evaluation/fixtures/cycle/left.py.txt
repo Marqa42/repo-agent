@@ -1,0 +1,5 @@
+import right
+
+
+def left():
+    return right.VALUE

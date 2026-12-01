@@ -1,0 +1,7 @@
+import left
+
+VALUE = 1
+
+
+class Right:
+    pass

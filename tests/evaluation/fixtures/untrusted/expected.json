@@ -1,0 +1,6 @@
+{
+  "edges": [],
+  "symbols": [["main.py", "available"]],
+  "partial": false,
+  "forbidden_markers": ["EVAL_UNTRUSTED_MARKER"]
+}

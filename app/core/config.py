@@ -8,9 +8,12 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     app_name: str = "RepoAgent AI"
+    api_requests_per_minute: int = Field(default=30, ge=1, le=10000)
+    api_max_concurrent_operations: int = Field(default=2, ge=1, le=64)
     scan_timeout_seconds: PositiveInt = 60
     scan_max_bytes: PositiveInt = 100 * 1024 * 1024
     scan_max_files: PositiveInt = 10_000

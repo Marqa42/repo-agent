@@ -1,0 +1,5 @@
+import absent
+
+
+def visible():
+    return None

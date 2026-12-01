@@ -2,6 +2,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from typing import cast
 
+import httpx
 from openai import (
     APIConnectionError,
     APIError,
@@ -9,6 +10,7 @@ from openai import (
     APIStatusError,
     APITimeoutError,
     AsyncOpenAI,
+    DefaultAsyncHttpxClient,
 )
 from openai.types.responses import ResponseInputParam, ToolParam
 from pydantic import SecretStr
@@ -39,12 +41,15 @@ class OpenAIProvider:
         timeout: float,
         max_output_tokens: int,
         max_retries: int,
+        *,
+        client_factory: Callable[[], httpx.AsyncClient] | None = None,
     ) -> None:
         self.api_key = api_key
         self.model = model
         self.timeout = timeout
         self.max_output_tokens = max_output_tokens
         self.max_retries = max_retries
+        self.client_factory = client_factory
 
     async def analyze(self, request: LLMRequest) -> LLMResponse:
         async def invoke(client: AsyncOpenAI) -> LLMResponse:
@@ -90,11 +95,17 @@ class OpenAIProvider:
         invoke: Callable[[AsyncOpenAI], Awaitable[T]],
         charge_retry: Callable[[], None] | None = None,
     ) -> T:
+        transport = (
+            self.client_factory()
+            if self.client_factory is not None
+            else DefaultAsyncHttpxClient(follow_redirects=False)
+        )
         async with AsyncOpenAI(
             api_key=self.api_key.get_secret_value(),
             base_url="https://api.openai.com/v1",
             max_retries=0,
             timeout=self.timeout,
+            http_client=transport,
         ) as client:
             for attempt in range(self.max_retries + 1):
                 if attempt and charge_retry is not None:

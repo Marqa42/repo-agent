@@ -1,10 +1,10 @@
 import asyncio
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from functools import partial
 from http import HTTPStatus
 
 from fastapi import APIRouter, HTTPException, Request, Response
-from fastapi.concurrency import run_in_threadpool
 
 from app.agent.orchestrator import AgentLimitExceeded, analyze_with_agent
 from app.core.config import Settings
@@ -30,6 +30,7 @@ from app.schemas.presentation import (
 from app.schemas.repository import RepositoryRequest, RepositoryScanResult
 from app.services.architecture import analyze_architecture
 from app.services.repository_analysis import analyze_repository
+from app.services.repository_checkout import run_local
 from app.services.repository_scan import scan_repository
 from app.tools.git_repository import RepositoryUnavailable
 
@@ -120,18 +121,22 @@ async def until_disconnect[T](http_request: Request, work: asyncio.Task[T]) -> T
         await asyncio.gather(work, disconnected, return_exceptions=True)
 
 
-def create_repositories_router(settings: Settings) -> APIRouter:
+def create_repositories_router(
+    settings: Settings,
+    *,
+    provider_factory: Callable[[Settings], AgentLLMProvider] | None = None,
+) -> APIRouter:
     router = APIRouter(prefix="/api/v1/repositories", tags=["repositories"])
 
     @router.post("/scan")
-    def scan(request: RepositoryRequest) -> RepositoryScanResult:
-        return scan_or_raise(request, settings)
+    async def scan(request: RepositoryRequest) -> RepositoryScanResult:
+        return await run_local(partial(scan_or_raise, request, settings))
 
     @router.post("/analyze", response_model_exclude_unset=True)
     async def analyze(request: RepositoryRequest) -> RepositoryAnalysisResult:
         with repository_errors():
-            provider = get_llm_provider(settings)
-            result = await run_in_threadpool(scan_or_raise, request, settings)
+            provider = (provider_factory or get_llm_provider)(settings)
+            result = await run_local(partial(scan_or_raise, request, settings))
             return await analyze_repository(result, provider)
 
     @router.post("/agent/analyze")
@@ -139,7 +144,7 @@ def create_repositories_router(settings: Settings) -> APIRouter:
         request: RepositoryRequest, http_request: Request
     ) -> RepositoryAnalysisResult:
         with repository_errors():
-            provider = get_llm_provider(settings)
+            provider = (provider_factory or get_llm_provider)(settings)
             work = asyncio.create_task(analyze_with_agent(request, provider, settings))
             return await until_disconnect(http_request, work)
 
@@ -156,7 +161,7 @@ def create_repositories_router(settings: Settings) -> APIRouter:
         request: RepositoryRequest, http_request: Request
     ) -> RepositoryDocumentationResult:
         with repository_errors():
-            provider = get_llm_provider(settings)
+            provider = (provider_factory or get_llm_provider)(settings)
             work = asyncio.create_task(
                 generate_documentation(request, provider, settings)
             )
@@ -167,7 +172,7 @@ def create_repositories_router(settings: Settings) -> APIRouter:
         request: RepositoryRequest, http_request: Request
     ) -> InvestorPresentationResult:
         with repository_errors():
-            provider = get_llm_provider(settings)
+            provider = (provider_factory or get_llm_provider)(settings)
             work = asyncio.create_task(
                 generate_investor_presentation(request, provider, settings)
             )
@@ -178,7 +183,7 @@ def create_repositories_router(settings: Settings) -> APIRouter:
         request: RepositoryRequest, http_request: Request
     ) -> ExpertPresentationResult:
         with repository_errors():
-            provider = get_llm_provider(settings)
+            provider = (provider_factory or get_llm_provider)(settings)
             work = asyncio.create_task(
                 generate_expert_presentation(request, provider, settings)
             )
@@ -193,7 +198,7 @@ def create_repositories_router(settings: Settings) -> APIRouter:
         request: RepositoryRequest, http_request: Request
     ) -> Response:
         with repository_errors():
-            provider = get_llm_provider(settings)
+            provider = (provider_factory or get_llm_provider)(settings)
             work = asyncio.create_task(
                 export_investor_pptx(request, provider, settings)
             )
@@ -208,7 +213,7 @@ def create_repositories_router(settings: Settings) -> APIRouter:
         request: RepositoryRequest, http_request: Request
     ) -> Response:
         with repository_errors():
-            provider = get_llm_provider(settings)
+            provider = (provider_factory or get_llm_provider)(settings)
             work = asyncio.create_task(export_expert_pptx(request, provider, settings))
             return pptx_response(
                 await until_disconnect(http_request, work), "expert.pptx"

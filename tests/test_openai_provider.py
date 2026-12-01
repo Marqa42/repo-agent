@@ -26,11 +26,13 @@ def install_transport(
     def client(**kwargs: object) -> AsyncOpenAI:
         assert kwargs["max_retries"] == 0
         assert kwargs["base_url"] == "https://api.openai.com/v1"
-        return AsyncOpenAI(
-            **kwargs,
-            http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
-        )
+        return AsyncOpenAI(**kwargs)
 
+    def transport(*, follow_redirects: bool) -> httpx.AsyncClient:
+        assert not follow_redirects
+        return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+    monkeypatch.setattr(openai_provider, "DefaultAsyncHttpxClient", transport)
     monkeypatch.setattr(openai_provider, "AsyncOpenAI", client)
 
 

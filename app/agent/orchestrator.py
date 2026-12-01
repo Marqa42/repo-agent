@@ -33,6 +33,9 @@ def json_size(value: JsonValue) -> int:
 def validate_analysis(
     analysis: ProjectAnalysis, state: AgentState, scan: RepositoryScanResult
 ) -> ProjectAnalysis:
+    if SECRET.search(analysis.model_dump_json()):
+        raise LLMError(LLMErrorKind.INVALID_RESPONSE)
+
     ids: set[int] = set()
     for evidence in analysis.evidence:
         if (

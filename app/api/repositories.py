@@ -13,9 +13,11 @@ from app.documentation.service import generate_documentation
 from app.llm.errors import LLMError, LLMErrorKind
 from app.llm.openai_provider import OpenAIProvider
 from app.llm.provider import AgentLLMProvider
+from app.presentations.service import generate_investor_presentation
 from app.schemas.analysis import RepositoryAnalysisResult
 from app.schemas.architecture import RepositoryArchitectureResult
 from app.schemas.documentation import RepositoryDocumentationResult
+from app.schemas.presentation import InvestorPresentationResult
 from app.schemas.repository import RepositoryRequest, RepositoryScanResult
 from app.services.architecture import analyze_architecture
 from app.services.repository_analysis import analyze_repository
@@ -133,6 +135,17 @@ def create_repositories_router(settings: Settings) -> APIRouter:
             provider = get_llm_provider(settings)
             work = asyncio.create_task(
                 generate_documentation(request, provider, settings)
+            )
+            return await until_disconnect(http_request, work)
+
+    @router.post("/presentations/investor")
+    async def investor_presentation(
+        request: RepositoryRequest, http_request: Request
+    ) -> InvestorPresentationResult:
+        with repository_errors():
+            provider = get_llm_provider(settings)
+            work = asyncio.create_task(
+                generate_investor_presentation(request, provider, settings)
             )
             return await until_disconnect(http_request, work)
 

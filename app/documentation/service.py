@@ -1,100 +1,28 @@
-import asyncio
-from collections import Counter
-from functools import partial
-from pathlib import Path, PurePosixPath
-from threading import Event
-from time import monotonic
+from collections.abc import Callable
 
-from app.agent.orchestrator import run_agent
 from app.analysis.architecture import render_mermaid
 from app.core.config import Settings
-from app.core.scan_limits import ScanTimedOut, remaining_time
-from app.documentation.markdown import render_documentation, visible_path
+from app.documentation.markdown import render_documentation
 from app.llm.provider import AgentLLMProvider
 from app.schemas.analysis import ProjectAnalysis
+from app.schemas.architecture import ArchitectureGraph
 from app.schemas.documentation import RepositoryDocumentationResult
 from app.schemas.repository import RepositoryRequest, RepositoryScanResult
-from app.services.architecture import architecture_graph
-from app.services.python_analysis import PythonAnalysisService
-from app.services.repository_checkout import repository_checkout, run_local
-from app.tools.repository_reader import RepositoryReader
-
-MAX_DOCUMENT_GRAPH_NODES = 24
-MAX_DOCUMENT_GRAPH_EDGES = 32
+from app.services.repository_artifacts import generate_repository_artifact
 
 
-def documentation_scan(scan: RepositoryScanResult) -> RepositoryScanResult:
-    files = [file for file in scan.files if visible_path(file.path)]
-    allowed = {file.path for file in files}
-    directories = {
-        parent.as_posix()
-        for path in allowed
-        for parent in PurePosixPath(path).parents
-        if parent != PurePosixPath(".")
-    }
-    languages = Counter(file.language for file in files if file.language is not None)
-    return scan.model_copy(
-        update={
-            "files": files,
-            "directories": sorted(directories),
-            "file_count": len(files),
-            "languages": dict(sorted(languages.items())),
-            "readme_files": [path for path in scan.readme_files if path in allowed],
-            "dependency_files": [
-                path for path in scan.dependency_files if path in allowed
-            ],
-        }
-    )
-
-
-def render_checkout(
-    root: Path,
+def render(
     scan: RepositoryScanResult,
     analysis: ProjectAnalysis,
-    deadline: float,
-    cancel: Event,
+    graph: ArchitectureGraph,
+    read_lines: Callable[[str], list[str]],
 ) -> RepositoryDocumentationResult:
-    reader = RepositoryReader(root, scan)
-    python = PythonAnalysisService(reader.files, reader.read_source, deadline)
-    graph = architecture_graph(
-        python,
-        max_nodes=MAX_DOCUMENT_GRAPH_NODES,
-        max_edges=MAX_DOCUMENT_GRAPH_EDGES,
-        cancel=cancel,
-    )
-
-    def read_lines(path: str) -> list[str]:
-        if cancel.is_set():
-            raise ScanTimedOut("Documentation generation cancelled")
-        remaining_time(deadline)
-        return reader.read_lines(path)
-
-    result = render_documentation(
+    return render_documentation(
         scan, analysis, graph, render_mermaid(graph), read_lines
     )
-    remaining_time(deadline)
-    return result
 
 
 async def generate_documentation(
-    request: RepositoryRequest,
-    provider: AgentLLMProvider,
-    settings: Settings,
+    request: RepositoryRequest, provider: AgentLLMProvider, settings: Settings
 ) -> RepositoryDocumentationResult:
-    deadline = monotonic() + settings.agent_timeout_seconds
-    cancel = Event()
-    try:
-        async with asyncio.timeout(remaining_time(deadline)):
-            async with repository_checkout(request, settings, deadline) as (root, scan):
-                scoped_scan = await run_local(partial(documentation_scan, scan))
-                analysis = await run_agent(
-                    root, scoped_scan, provider, settings, deadline
-                )
-                return await run_local(
-                    partial(
-                        render_checkout, root, scoped_scan, analysis, deadline, cancel
-                    ),
-                    cancel.set,
-                )
-    except TimeoutError:
-        raise ScanTimedOut("Documentation generation timed out") from None
+    return await generate_repository_artifact(request, provider, settings, render)

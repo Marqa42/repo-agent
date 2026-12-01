@@ -3,21 +3,20 @@ from collections.abc import Callable
 from pathlib import PurePosixPath
 from string import punctuation
 from typing import Literal
-from urllib.parse import quote
 
 from app.analysis.architecture import render_mermaid
 from app.core.scan_limits import ScanLimitExceeded
 from app.schemas.analysis import ProjectAnalysis
 from app.schemas.architecture import ArchitectureGraph, MermaidDiagram
 from app.schemas.documentation import DocumentationSource, RepositoryDocumentationResult
-from app.schemas.repository import RepositoryScanResult, normalize_repository_url
-from app.tools.repository_reader import SECRET, SourceUnavailable
+from app.schemas.repository import RepositoryScanResult
+from app.services.source_links import SourceVerifier, visible_path
+from app.tools.repository_reader import SECRET
 
 MAX_MARKDOWN_BYTES = 64 * 1024
 MAX_LISTED_FILES = 30
 MAX_AGENT_ITEMS = 20
 MISSING = "Недостаточно подтверждённых данных."
-COMMIT_HASH = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})\Z")
 HIDDEN_REFERENCE = re.compile(r"(?<![\w.])\.[\w-]+")
 MANIFESTS = {
     "Cargo.toml": "Манифест Cargo",
@@ -28,16 +27,6 @@ MANIFESTS = {
     "pyproject.toml": "Манифест Python",
     "uv.lock": "Файл фиксации uv",
 }
-
-
-def visible_path(path: str) -> bool:
-    return (
-        bool(path)
-        and path.isprintable()
-        and "\\" not in path
-        and all(part and not part.startswith(".") for part in path.split("/"))
-        and not SECRET.search(path)
-    )
 
 
 def markdown_text(value: str) -> str:
@@ -65,10 +54,7 @@ def render_documentation(
     allowed = set(paths)
     warnings: list[str] = []
     sources: list[DocumentationSource] = []
-    line_counts: dict[str, int] = {}
-    repo_url = normalize_repository_url(repository.url).removesuffix(".git")
-    if COMMIT_HASH.fullmatch(repository.commit_hash) is None:
-        raise ValueError("Expected an exact Git commit hash")
+    verifier = SourceVerifier(repository, allowed, read_lines)
 
     def warn(message: str) -> None:
         if message not in warnings:
@@ -89,29 +75,11 @@ def render_documentation(
         start: int | None,
         end: int | None,
     ) -> DocumentationSource | None:
-        if (
-            path is None
-            or path not in allowed
-            or start is None
-            or end is None
-            or not 1 <= start <= end
-        ):
+        url = verifier.link(path, start, end)
+        if url is None or path is None or start is None or end is None:
             return None
-        if path not in line_counts:
-            try:
-                line_counts[path] = len(read_lines(path))
-            except (OSError, SourceUnavailable):
-                line_counts[path] = 0
-        if end > line_counts[path]:
-            return None
-        encoded_path = quote(path, safe="/")
         source = DocumentationSource(
-            id=id_,
-            kind=kind,
-            path=path,
-            start_line=start,
-            end_line=end,
-            url=f"{repo_url}/blob/{repository.commit_hash}/{encoded_path}#L{start}-L{end}",
+            id=id_, kind=kind, path=path, start_line=start, end_line=end, url=url
         )
         sources.append(source)
         return source

@@ -1,12 +1,12 @@
 import asyncio
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from functools import partial
 from pathlib import Path, PurePosixPath
 from threading import Event
 from time import monotonic
 
 from app.analysis.architecture import build_graph, render_mermaid
-from app.analysis.python_ast import PythonFileAnalysis
+from app.analysis.python_ast import CodeSymbol, PythonFileAnalysis
 from app.core.config import Settings
 from app.core.scan_limits import ScanTimedOut, remaining_time
 from app.schemas.architecture import (
@@ -31,6 +31,7 @@ def architecture_graph(
     max_edges: int = MAX_GRAPH_EDGES,
     max_unresolved: int = MAX_UNRESOLVED_IMPORTS,
     cancel: Event | None = None,
+    on_symbols: Callable[[list[CodeSymbol]], None] | None = None,
 ) -> ArchitectureGraph:
     modules = python.module_index()
     nodes: list[ArchitectureNode] = []
@@ -61,6 +62,8 @@ def architecture_graph(
                 result.note(
                     "filtered", "Some metadata was withheld by the content filter"
                 )
+            elif on_symbols is not None:
+                on_symbols(result.symbols)
             yield result
 
     graph = build_graph(

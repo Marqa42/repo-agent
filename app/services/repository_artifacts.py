@@ -1,12 +1,14 @@
 import asyncio
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path, PurePosixPath
 from threading import Event
 from time import monotonic
 
 from app.agent.orchestrator import run_agent
+from app.analysis.python_ast import CodeSymbol
 from app.core.config import Settings
 from app.core.scan_limits import ScanTimedOut, remaining_time
 from app.llm.provider import AgentLLMProvider
@@ -21,6 +23,15 @@ from app.tools.repository_reader import RepositoryReader
 
 MAX_ARTIFACT_GRAPH_NODES = 24
 MAX_ARTIFACT_GRAPH_EDGES = 32
+
+
+@dataclass(frozen=True)
+class RepositoryArtifact:
+    scan: RepositoryScanResult
+    analysis: ProjectAnalysis
+    graph: ArchitectureGraph
+    read_lines: Callable[[str], list[str]]
+    symbols: list[CodeSymbol]
 
 
 def artifact_scan(scan: RepositoryScanResult) -> RepositoryScanResult:
@@ -53,23 +64,18 @@ def render_checkout[T](
     analysis: ProjectAnalysis,
     deadline: float,
     cancel: Event,
-    render: Callable[
-        [
-            RepositoryScanResult,
-            ProjectAnalysis,
-            ArchitectureGraph,
-            Callable[[str], list[str]],
-        ],
-        T,
-    ],
+    render: Callable[[RepositoryArtifact], T],
+    include_symbols: bool,
 ) -> T:
     reader = RepositoryReader(root, scan)
     python = PythonAnalysisService(reader.files, reader.read_source, deadline)
+    symbols: list[CodeSymbol] = []
     graph = architecture_graph(
         python,
         max_nodes=MAX_ARTIFACT_GRAPH_NODES,
         max_edges=MAX_ARTIFACT_GRAPH_EDGES,
         cancel=cancel,
+        on_symbols=symbols.extend if include_symbols else None,
     )
 
     def read_lines(path: str) -> list[str]:
@@ -78,7 +84,7 @@ def render_checkout[T](
         remaining_time(deadline)
         return reader.read_lines(path)
 
-    result = render(scan, analysis, graph, read_lines)
+    result = render(RepositoryArtifact(scan, analysis, graph, read_lines, symbols))
     remaining_time(deadline)
     return result
 
@@ -87,15 +93,9 @@ async def generate_repository_artifact[T](
     request: RepositoryRequest,
     provider: AgentLLMProvider,
     settings: Settings,
-    render: Callable[
-        [
-            RepositoryScanResult,
-            ProjectAnalysis,
-            ArchitectureGraph,
-            Callable[[str], list[str]],
-        ],
-        T,
-    ],
+    render: Callable[[RepositoryArtifact], T],
+    *,
+    include_symbols: bool = False,
 ) -> T:
     deadline = monotonic() + settings.agent_timeout_seconds
     cancel = Event()
@@ -115,6 +115,7 @@ async def generate_repository_artifact[T](
                         deadline,
                         cancel,
                         render,
+                        include_symbols,
                     ),
                     cancel.set,
                 )

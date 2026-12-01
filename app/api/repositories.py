@@ -3,7 +3,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from http import HTTPStatus
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 
 from app.agent.orchestrator import AgentLimitExceeded, analyze_with_agent
@@ -13,11 +13,20 @@ from app.documentation.service import generate_documentation
 from app.llm.errors import LLMError, LLMErrorKind
 from app.llm.openai_provider import OpenAIProvider
 from app.llm.provider import AgentLLMProvider
-from app.presentations.service import generate_investor_presentation
+from app.presentations.powerpoint import PPTX_MEDIA_TYPE
+from app.presentations.service import (
+    export_expert_pptx,
+    export_investor_pptx,
+    generate_expert_presentation,
+    generate_investor_presentation,
+)
 from app.schemas.analysis import RepositoryAnalysisResult
 from app.schemas.architecture import RepositoryArchitectureResult
 from app.schemas.documentation import RepositoryDocumentationResult
-from app.schemas.presentation import InvestorPresentationResult
+from app.schemas.presentation import (
+    ExpertPresentationResult,
+    InvestorPresentationResult,
+)
 from app.schemas.repository import RepositoryRequest, RepositoryScanResult
 from app.services.architecture import analyze_architecture
 from app.services.repository_analysis import analyze_repository
@@ -32,6 +41,21 @@ LLM_HTTP_STATUS = {
     LLMErrorKind.UNAVAILABLE: HTTPStatus.BAD_GATEWAY,
     LLMErrorKind.INVALID_RESPONSE: HTTPStatus.BAD_GATEWAY,
 }
+
+
+PPTX_RESPONSES = {
+    200: {
+        "content": {PPTX_MEDIA_TYPE: {"schema": {"type": "string", "format": "binary"}}}
+    }
+}
+
+
+def pptx_response(content: bytes, filename: str) -> Response:
+    return Response(
+        content=content,
+        media_type=PPTX_MEDIA_TYPE,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 def get_llm_provider(settings: Settings) -> AgentLLMProvider:
@@ -148,5 +172,46 @@ def create_repositories_router(settings: Settings) -> APIRouter:
                 generate_investor_presentation(request, provider, settings)
             )
             return await until_disconnect(http_request, work)
+
+    @router.post("/presentations/expert")
+    async def expert_presentation(
+        request: RepositoryRequest, http_request: Request
+    ) -> ExpertPresentationResult:
+        with repository_errors():
+            provider = get_llm_provider(settings)
+            work = asyncio.create_task(
+                generate_expert_presentation(request, provider, settings)
+            )
+            return await until_disconnect(http_request, work)
+
+    @router.post(
+        "/presentations/investor/pptx",
+        response_class=Response,
+        responses=PPTX_RESPONSES,
+    )
+    async def investor_pptx(
+        request: RepositoryRequest, http_request: Request
+    ) -> Response:
+        with repository_errors():
+            provider = get_llm_provider(settings)
+            work = asyncio.create_task(
+                export_investor_pptx(request, provider, settings)
+            )
+            return pptx_response(
+                await until_disconnect(http_request, work), "investor.pptx"
+            )
+
+    @router.post(
+        "/presentations/expert/pptx", response_class=Response, responses=PPTX_RESPONSES
+    )
+    async def expert_pptx(
+        request: RepositoryRequest, http_request: Request
+    ) -> Response:
+        with repository_errors():
+            provider = get_llm_provider(settings)
+            work = asyncio.create_task(export_expert_pptx(request, provider, settings))
+            return pptx_response(
+                await until_disconnect(http_request, work), "expert.pptx"
+            )
 
     return router

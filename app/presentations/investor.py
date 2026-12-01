@@ -3,17 +3,15 @@ from pathlib import PurePosixPath
 from typing import Literal
 
 from app.core.scan_limits import ScanLimitExceeded
-from app.documentation.markdown import MANIFESTS, markdown_text
+from app.documentation.markdown import MANIFESTS
+from app.presentations.formatting import bounded_text, markdown_preview, point
 from app.schemas.analysis import ProjectAnalysis
 from app.schemas.architecture import ArchitectureGraph
 from app.schemas.presentation import (
-    MAX_POINT_TEXT,
     MAX_TITLE,
-    ClaimType,
     InvestorPresentation,
     InvestorPresentationResult,
     PresentationEvidence,
-    PresentationPoint,
     PresentationSlide,
 )
 from app.schemas.repository import RepositoryScanResult
@@ -29,41 +27,6 @@ CAPABILITY_HINTS = {
     "flask": "веб-приложение",
     "typer": "интерфейс командной строки",
 }
-STATUS_LABELS = {
-    "fact": "Факт",
-    "hypothesis": "Требует подтверждения",
-    "unknown": "Данные отсутствуют",
-}
-
-
-def bounded_text(text: str, limit: int) -> str:
-    clean = " ".join("".join(c if c.isprintable() else " " for c in text).split())
-    return clean if len(clean) <= limit else clean[: limit - 1].rstrip() + "…"
-
-
-def point(
-    status: ClaimType, text: str, *sources: PresentationEvidence
-) -> PresentationPoint:
-    return PresentationPoint(
-        status=status, text=bounded_text(text, MAX_POINT_TEXT), sources=list(sources)
-    )
-
-
-def markdown_preview(presentation: InvestorPresentation) -> str:
-    sections = []
-    for slide in presentation.slides:
-        lines = [f"## {markdown_text(slide.title)}", ""]
-        for bullet in slide.bullets:
-            text = markdown_text(bullet.text)
-            links = ", ".join(
-                f"[{markdown_text(f'{source.path}:{source.start_line}–{source.end_line}')}]"
-                f"({source.url})"
-                for source in bullet.sources
-            )
-            suffix = f" ({links})" if links else ""
-            lines.append(f"- **{STATUS_LABELS[bullet.status]}.** {text}{suffix}")
-        sections.append("\n".join(lines))
-    return "\n\n---\n\n".join(sections) + "\n"
 
 
 def render_investor_presentation(
@@ -278,7 +241,7 @@ def render_investor_presentation(
     result = InvestorPresentationResult(
         repository=scan.repository,
         presentation=presentation,
-        markdown_preview=markdown_preview(presentation),
+        markdown_preview=markdown_preview(presentation.slides),
         warnings=warnings,
     )
     if len(result.model_dump_json().encode("utf-8")) > max_bytes:

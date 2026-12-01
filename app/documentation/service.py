@@ -1,24 +1,22 @@
-from collections.abc import Callable
-
 from app.analysis.architecture import render_mermaid
 from app.core.config import Settings
 from app.documentation.markdown import render_documentation
 from app.llm.provider import AgentLLMProvider
-from app.schemas.analysis import ProjectAnalysis
-from app.schemas.architecture import ArchitectureGraph
 from app.schemas.documentation import RepositoryDocumentationResult
-from app.schemas.repository import RepositoryRequest, RepositoryScanResult
-from app.services.repository_artifacts import generate_repository_artifact
+from app.schemas.repository import RepositoryRequest
+from app.services.repository_artifacts import (
+    RepositoryArtifact,
+    generate_repository_artifact,
+)
 
 
-def render(
-    scan: RepositoryScanResult,
-    analysis: ProjectAnalysis,
-    graph: ArchitectureGraph,
-    read_lines: Callable[[str], list[str]],
-) -> RepositoryDocumentationResult:
+def render(artifact: RepositoryArtifact) -> RepositoryDocumentationResult:
     return render_documentation(
-        scan, analysis, graph, render_mermaid(graph), read_lines
+        artifact.scan,
+        artifact.analysis,
+        artifact.graph,
+        render_mermaid(artifact.graph),
+        artifact.read_lines,
     )
 
 

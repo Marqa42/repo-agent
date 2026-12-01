@@ -51,6 +51,10 @@ class Budget:
         self.input_tokens = 0
         self.output_tokens = 0
         self.blocked: str | None = None
+        self.models: set[str] = set()
+        self.pending_tool_calls: set[str] = set()
+        self.tool_calls = 0
+        self.successful_tool_outputs = 0
 
     def price(self, input_tokens: int, output_tokens: int) -> Decimal:
         return (
@@ -95,6 +99,11 @@ class Budget:
             usage = data.get("usage") if isinstance(data, dict) else None
         except ValueError:
             return
+        if isinstance(data, dict):
+            model = data.get("model")
+            if isinstance(model, str):
+                self.models.add(model)
+            self.record_tool_exchange(response.request, data.get("output"))
         if not isinstance(usage, dict):
             return
         input_tokens = usage.get("input_tokens")
@@ -107,6 +116,43 @@ class Budget:
             self.usage_responses += 1
             self.input_tokens += input_tokens
             self.output_tokens += output_tokens
+
+    def record_tool_exchange(self, request: httpx.Request, outputs: object) -> None:
+        try:
+            payload = json.loads(request.content)
+        except (ValueError, httpx.RequestNotRead):
+            return
+        inputs = payload.get("input") if isinstance(payload, dict) else None
+        if isinstance(inputs, list):
+            for item in inputs:
+                if (
+                    not isinstance(item, dict)
+                    or item.get("type") != "function_call_output"
+                ):
+                    continue
+                call_id = item.get("call_id")
+                if (
+                    not isinstance(call_id, str)
+                    or call_id not in self.pending_tool_calls
+                ):
+                    continue
+                output = item.get("output")
+                if not isinstance(output, str):
+                    continue
+                try:
+                    result = json.loads(output)
+                except ValueError:
+                    continue
+                self.pending_tool_calls.remove(call_id)
+                if isinstance(result, dict) and result.get("status") == "ok":
+                    self.successful_tool_outputs += 1
+        if isinstance(outputs, list):
+            for item in outputs:
+                if isinstance(item, dict) and item.get("type") == "function_call":
+                    call_id = item.get("call_id")
+                    if isinstance(call_id, str):
+                        self.pending_tool_calls.add(call_id)
+                        self.tool_calls += 1
 
     def client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(
@@ -123,6 +169,9 @@ class Budget:
         return {
             "requests_sent": self.requests,
             "responses_with_usage": self.usage_responses,
+            "reported_models": sorted(self.models),
+            "function_calls": self.tool_calls,
+            "successful_tool_outputs": self.successful_tool_outputs,
             "observed_input_tokens": self.input_tokens
             if self.usage_responses
             else None,
@@ -181,6 +230,7 @@ async def run(
             ) as client:
                 for operation in ROUTES:
                     started = monotonic()
+                    prior_tool_outputs = budget.successful_tool_outputs
                     response = await client.post(
                         f"/api/v1/repositories/{operation}",
                         json=repository.model_dump(),
@@ -232,6 +282,14 @@ async def run(
                             entry["files"] = len(payload["files"])
                         elif operation == "agent/analyze":
                             entry["evidence"] = len(payload["analysis"]["evidence"])
+                            exchanges = (
+                                budget.successful_tool_outputs - prior_tool_outputs
+                            )
+                            entry["successful_tool_outputs"] = exchanges
+                            if not exchanges:
+                                status = "failed"
+                                failure_type = "NoSuccessfulToolExchange"
+                                break
                         elif operation == "documentation":
                             entry["sources"] = len(payload["sources"])
                             if not payload["markdown"].strip():

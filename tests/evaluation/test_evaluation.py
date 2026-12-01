@@ -167,8 +167,9 @@ def test_budget_stops_before_transport_and_records_actual_usage(
     assert report["estimated_total_cost_usd"] == ("0.000015" if requests else None)
 
 
-def test_live_harness_validates_all_routes_and_opens_pptx_without_network(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize("tool_exchange", [False, True])
+def test_live_harness_requires_tool_exchange_and_checks_pptx_without_network(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tool_exchange: bool
 ) -> None:
     from io import BytesIO
 
@@ -184,10 +185,52 @@ def test_live_harness_validates_all_routes_and_opens_pptx_without_network(
     data = BytesIO()
     deck.save(data)
     calls: list[str] = []
+    budget = Budget(2, Decimal(1), Decimal(1), Decimal(1))
+
+    def openai_response(request: httpx.Request) -> httpx.Response:
+        inputs = json.loads(request.content)["input"]
+        output = (
+            [] if inputs else [{"type": "function_call", "call_id": "call_fixture"}]
+        )
+        return httpx.Response(
+            200,
+            json={
+                "model": "test-model-fixed",
+                "output": output,
+                "usage": {"input_tokens": 10, "output_tokens": 2},
+            },
+        )
 
     @app.post("/api/v1/repositories/{route:path}")
     async def fixture_api(route: str) -> Response:
         calls.append(route)
+        if route == "agent/analyze" and tool_exchange:
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(openai_response),
+                event_hooks={
+                    "request": [budget.before_request],
+                    "response": [budget.after_response],
+                },
+            ) as provider:
+                endpoint = "https://api.openai.com/v1/responses"
+                await provider.post(
+                    endpoint,
+                    json={"input": [], "store": False, "max_output_tokens": 20},
+                )
+                await provider.post(
+                    endpoint,
+                    json={
+                        "input": [
+                            {
+                                "type": "function_call_output",
+                                "call_id": "call_fixture",
+                                "output": '{"status":"ok"}',
+                            }
+                        ],
+                        "store": False,
+                        "max_output_tokens": 20,
+                    },
+                )
         if route.endswith("/pptx"):
             return Response(data.getvalue(), media_type=PPTX_MIME)
         return Response(
@@ -205,13 +248,20 @@ def test_live_harness_validates_all_routes_and_opens_pptx_without_network(
         )
 
     monkeypatch.setattr(main, "create_app", lambda *args, **kwargs: app)
-    budget = Budget(1, Decimal(1), Decimal(1), Decimal(1))
     settings = Settings(_env_file=None, OPENAI_API_KEY="synthetic-live-test")
     artifacts = tmp_path / "outputs"
     report, ok = asyncio.run(
         run(RepositoryRequest(url=URL), settings, budget, 10, artifacts)
     )
-    assert ok and calls == list(ROUTES)
-    assert len(list(artifacts.iterdir())) == len(ROUTES)
-    assert report["status"] == "completed" and budget.requests == 0
-    assert report["operations"][-1]["slides"] == 1
+    if tool_exchange:
+        assert ok and calls == list(ROUTES)
+        assert len(list(artifacts.iterdir())) == len(ROUTES)
+        assert report["status"] == "completed" and budget.requests == 2
+        assert report["operations"][-1]["slides"] == 1
+        assert report["openai"]["reported_models"] == ["test-model-fixed"]
+        assert report["openai"]["successful_tool_outputs"] == 1
+    else:
+        assert not ok and calls == ["scan", "agent/analyze"]
+        assert report["failure_type"] == "NoSuccessfulToolExchange"
+        assert report["operations"][-1]["http_status"] == 200
+        assert budget.requests == 0

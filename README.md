@@ -452,7 +452,36 @@ python -m pytest
 Реальный сценарий запускается только следующей отдельной командой. Перед
 запуском задайте ключ на сервере и установите значения `EVAL_BUDGET_USD`,
 `EVAL_INPUT_RATE` и `EVAL_OUTPUT_RATE` в USD. Тарифы указываются за миллион
-токенов выбранной модели. Подставьте проверенный публичный Python-репозиторий.
+токенов выбранной модели. Проверьте доступ модели для своего аккаунта
+через `GET /v1/models/{model}` и текущие тарифы, прежде чем запускать генерацию.
+На 1 декабря 2026 года стандартные тарифы `gpt-4.1-mini` составляли
+0,40 USD за миллион входных токенов и 1,60 USD за миллион выходных.
+Модель помечена как устаревшая. [Карточка модели OpenAI](https://developers.openai.com/api/docs/models/gpt-4.1-mini)
+
+Проверка доступа к модели без генерации:
+
+```sh
+python - <<'PYTHON'
+from openai import APIError, OpenAI
+
+from app.core.config import Settings
+
+settings = Settings()
+key = settings.openai_api_key
+if key is None or not key.get_secret_value().strip():
+    raise SystemExit("OPENAI_API_KEY не настроен")
+try:
+    with OpenAI(
+        api_key=key.get_secret_value(),
+        base_url="https://api.openai.com/v1",
+        max_retries=0,
+        timeout=10,
+    ) as client:
+        print(client.models.retrieve(settings.llm_model).id)
+except APIError as error:
+    raise SystemExit(type(error).__name__) from None
+PYTHON
+```
 
 ```sh
 python -m app.evaluation.live --live \
@@ -466,12 +495,13 @@ python -m app.evaluation.live --live \
 Без ключа сценарий сообщает `skipped`. По умолчанию артефакты не сохраняются.
 Для ручной проверки можно добавить `--artifacts-dir /путь/к/новому-каталогу`.
 Повторы OpenAI отключены, лимит запросов и оценочный резерв проверяются до
-отправки. Отчёт показывает фактический `usage`, когда провайдер его вернул.
+отправки. Отчёт показывает модель и `usage`, когда провайдер их вернул.
+Сценарий требует хотя бы один успешный обмен с инструментом на агентном маршруте.
 Тайм-аут инициирует отмену, после которой сценарий дожидается очистки.
 Оценка расходов не является гарантией суммы счёта.
 
 [План эксперимента](docs/evaluation-plan.md) и
-[шаблон результатов](docs/evaluation-results.md) находятся в `docs/`.
+[результаты проверок](docs/evaluation-results.md) находятся в `docs/`.
 
 ### Серверные ограничения API
 
